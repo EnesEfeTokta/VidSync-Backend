@@ -17,7 +17,7 @@ public class AppDbContext : IdentityDbContext<User, IdentityRole<Guid>, Guid>
         _cryptoService = cryptoService;
     }
 
-    public DbSet<User> Users { get; set; } = null!;
+    public new DbSet<User> Users { get; set; } = null!;
     public DbSet<Room> Rooms { get; set; } = null!;
     public DbSet<Message> Messages { get; set; } = null!;
     public DbSet<RoomSession> RoomSessions { get; set; } = null!;

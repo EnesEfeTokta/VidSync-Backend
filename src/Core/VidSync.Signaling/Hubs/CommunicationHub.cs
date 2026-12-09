@@ -5,6 +5,7 @@ using System.Security.Claims;
 using VidSync.Domain.Entities;
 using VidSync.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using StackExchange.Redis;
 
 namespace VidSync.Signaling.Hubs
@@ -12,32 +13,38 @@ namespace VidSync.Signaling.Hubs
     [Authorize]
     public class CommunicationHub : Hub
     {
+        private const int MaxMessageLength = 4000;
+
         private readonly UserManager<User> _userManager;
         private readonly AppDbContext _context;
         private readonly IConnectionManager _connectionManager;
         private readonly IConnectionMultiplexer _redis;
+        private readonly ILogger<CommunicationHub> _logger;
 
         public CommunicationHub(
             UserManager<User> userManager,
             AppDbContext context,
             IConnectionManager connectionManager,
-            IConnectionMultiplexer redis)
+            IConnectionMultiplexer redis,
+            ILogger<CommunicationHub> logger)
         {
             _userManager = userManager;
             _context = context;
             _connectionManager = connectionManager;
             _redis = redis;
+            _logger = logger;
         }
 
         public async Task joinRoom(Guid roomId)
         {
-            string roomIdStr = roomId.ToString();
-            if (string.IsNullOrEmpty(roomIdStr))
+            if (roomId == Guid.Empty)
             {
-                throw new HubException("roomId is null or empty");
+                throw new HubException("roomId is invalid");
             }
 
-            var userId = Context?.User?.FindFirstValue(ClaimTypes.NameIdentifier);
+            string roomIdStr = roomId.ToString();
+
+            var userId = Context.User?.FindFirstValue(ClaimTypes.NameIdentifier);
             if (string.IsNullOrEmpty(userId))
             {
                 throw new HubException("UserId is null or empty");
@@ -49,10 +56,31 @@ namespace VidSync.Signaling.Hubs
                 throw new HubException($"User not found for UserId: {userId}");
             }
 
-            var connectionId = Context?.ConnectionId;
+            var room = await _context.Rooms.AsNoTracking().FirstOrDefaultAsync(r => r.Id == roomId);
+            if (room == null)
+            {
+                throw new HubException("Room not found.");
+            }
+            if (!room.IsActive)
+            {
+                throw new HubException("Room is not active.");
+            }
+            if (room.ExpiresAt.HasValue && room.ExpiresAt.Value <= DateTime.UtcNow)
+            {
+                throw new HubException("Room has expired.");
+            }
+
+            var connectionId = Context.ConnectionId;
             if (string.IsNullOrEmpty(connectionId))
             {
                 throw new HubException("ConnectionId is null or empty");
+            }
+
+            // If the connection was previously in another room, clean it up first.
+            var previousRoomIdStr = await _connectionManager.GetRoomForConnectionAsync(connectionId);
+            if (!string.IsNullOrEmpty(previousRoomIdStr) && previousRoomIdStr != roomIdStr)
+            {
+                await LeaveCurrentRoomAsync(connectionId);
             }
 
             string ipAddress = GetIpAddress();
@@ -60,7 +88,7 @@ namespace VidSync.Signaling.Hubs
             var redisKey = $"active_users:{roomIdStr}";
             await db.SetAddAsync(redisKey, userId);
 
-            var roomSession = await GetOrCreateActiveRoomSession(Guid.Parse(roomIdStr));
+            var roomSession = await GetOrCreateActiveRoomSession(roomId);
 
             var activity = new ParticipantActivity
             {
@@ -75,17 +103,18 @@ namespace VidSync.Signaling.Hubs
 
             Context.Items["ParticipantActivityId"] = activity.Id;
 
-            var otherUserIdsInRoom = await _connectionManager.GetUsersInRoomAsync(roomId, connectionId);
+            var otherUserIdsInRoom = (await _connectionManager.GetUsersInRoomAsync(roomId, connectionId))
+                .Select(id => Guid.TryParse(id, out var g) ? g : Guid.Empty)
+                .Where(g => g != Guid.Empty)
+                .ToList();
 
-            var existingParticipants = new List<object>();
-            foreach (var otherUserId in otherUserIdsInRoom)
-            {
-                var user = await _userManager.FindByIdAsync(otherUserId);
-                if (user != null)
-                {
-                    existingParticipants.Add(new { id = user.Id.ToString(), firstName = user.FirstName });
-                }
-            }
+            var existingParticipants = otherUserIdsInRoom.Count == 0
+                ? new List<object>()
+                : await _context.Users
+                    .AsNoTracking()
+                    .Where(u => otherUserIdsInRoom.Contains(u.Id))
+                    .Select(u => (object)new { id = u.Id.ToString(), firstName = u.FirstName })
+                    .ToListAsync();
 
             await Clients.Caller.SendAsync("existingParticipants", existingParticipants);
 
@@ -98,41 +127,23 @@ namespace VidSync.Signaling.Hubs
                 firstName = currentUser.FirstName
             });
 
-            Console.WriteLine($"User {currentUser.UserName} and Ip: {ipAddress} joined room {roomIdStr}");
+            _logger.LogInformation("User {UserName} ({IpAddress}) joined room {RoomId}", currentUser.UserName, ipAddress, roomIdStr);
         }
 
         public override async Task OnDisconnectedAsync(Exception? exception)
         {
-            var connectionId = Context.ConnectionId;
-            var (userId, roomIdStr) = _connectionManager.RemoveConnection(Context.ConnectionId);
-
-            if (userId != null && roomIdStr != null)
-            {
-                var db = _redis.GetDatabase();
-                var redisKey = $"active_users:{roomIdStr}";
-
-                await db.SetRemoveAsync(redisKey, userId);
-
-                if (Context.Items.TryGetValue("ParticipantActivityId", out var activityIdObj) && activityIdObj is Guid activityId)
-                {
-                    var activity = await _context.ParticipantActivities.FindAsync(activityId);
-                    if (activity != null && activity.LeaveTime == null)
-                    {
-                        activity.LeaveTime = DateTime.UtcNow;
-                        await _context.SaveChangesAsync();
-                    }
-                }
-
-                await Groups.RemoveFromGroupAsync(Context.ConnectionId, roomIdStr);
-                await Clients.OthersInGroup(roomIdStr).SendAsync("userLeft", userId);
-                Console.WriteLine($"User {userId} left room {roomIdStr}");
-            }
+            await LeaveCurrentRoomAsync(Context.ConnectionId);
             await base.OnDisconnectedAsync(exception);
         }
-        
+
         public async Task sendOffer(string targetUserId, string serializedOffer)
         {
-            var callerId = Context.UserIdentifier!;
+            var callerId = Context.UserIdentifier;
+            if (string.IsNullOrEmpty(callerId))
+            {
+                throw new HubException("Caller is not authenticated.");
+            }
+
             var targetConnectionId = await _connectionManager.GetConnectionIdAsync(targetUserId);
             if (!string.IsNullOrEmpty(targetConnectionId))
             {
@@ -142,39 +153,61 @@ namespace VidSync.Signaling.Hubs
 
         public async Task sendAnswer(string targetUserId, string serializedAnswer)
         {
+            var callerId = Context.UserIdentifier;
+            if (string.IsNullOrEmpty(callerId))
+            {
+                throw new HubException("Caller is not authenticated.");
+            }
+
             var targetConnectionId = await _connectionManager.GetConnectionIdAsync(targetUserId);
             if (!string.IsNullOrEmpty(targetConnectionId))
             {
-                await Clients.Client(targetConnectionId).SendAsync("receiveAnswer", serializedAnswer);
+                await Clients.Client(targetConnectionId).SendAsync("receiveAnswer", callerId, serializedAnswer);
             }
         }
 
         public async Task sendIceCandidate(string targetUserId, string candidate)
         {
+            var callerId = Context.UserIdentifier;
+            if (string.IsNullOrEmpty(callerId))
+            {
+                throw new HubException("Caller is not authenticated.");
+            }
+
             var targetConnectionId = await _connectionManager.GetConnectionIdAsync(targetUserId);
             if (!string.IsNullOrEmpty(targetConnectionId))
             {
-                await Clients.Client(targetConnectionId).SendAsync("receiveIceCandidate", candidate);
+                await Clients.Client(targetConnectionId).SendAsync("receiveIceCandidate", callerId, candidate);
             }
         }
 
         public async Task sendMessage(string messageContent)
         {
+            if (string.IsNullOrWhiteSpace(messageContent))
+            {
+                throw new HubException("Message content cannot be empty.");
+            }
+
+            if (messageContent.Length > MaxMessageLength)
+            {
+                throw new HubException($"Message content cannot exceed {MaxMessageLength} characters.");
+            }
+
             try
             {
                 var senderIdString = Context.UserIdentifier;
                 if (string.IsNullOrEmpty(senderIdString) || !Guid.TryParse(senderIdString, out var senderId))
                 {
-                    Console.WriteLine("SendMessage Error: SenderId is not a valid Guid.");
-                    return;
+                    _logger.LogWarning("SendMessage Error: SenderId is not a valid Guid.");
+                    throw new HubException("Invalid sender identifier.");
                 }
 
                 var roomIdString = await _connectionManager.GetRoomForConnectionAsync(Context.ConnectionId);
 
                 if (string.IsNullOrEmpty(roomIdString) || !Guid.TryParse(roomIdString, out var roomId))
                 {
-                    Console.WriteLine($"SendMessage Error: RoomId could not be found for connection {Context.ConnectionId}.");
-                    return;
+                    _logger.LogWarning("SendMessage Error: RoomId could not be found for connection {ConnectionId}.", Context.ConnectionId);
+                    throw new HubException("You must join a room before sending messages.");
                 }
 
                 var message = new Message
@@ -182,7 +215,7 @@ namespace VidSync.Signaling.Hubs
                     Id = Guid.NewGuid(),
                     RoomId = roomId,
                     SenderId = senderId,
-                    Content = messageContent,
+                    Content = messageContent.Trim(),
                     SentAt = DateTime.UtcNow
                 };
 
@@ -192,12 +225,12 @@ namespace VidSync.Signaling.Hubs
                 var sender = await _context.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == senderId);
                 if (sender == null)
                 {
-                    Console.WriteLine($"SendMessage Warning: Sender with Id {senderId} not found in Users table.");
+                    _logger.LogWarning("SendMessage Warning: Sender with Id {SenderId} not found in Users table.", senderId);
                     return;
                 }
 
                 var senderNameParts = new[] { sender.FirstName, sender.MiddleName, sender.LastName };
-                string senderName = string.Join(" ", senderNameParts.Where(s => !string.IsNullOrEmpty(s)));
+                string senderName = string.Join(" ", senderNameParts.Where(s => !string.IsNullOrWhiteSpace(s)));
 
                 var messageDto = new
                 {
@@ -211,15 +244,58 @@ namespace VidSync.Signaling.Hubs
 
                 await Clients.Group(roomIdString).SendAsync("receiveMessage", messageDto);
             }
+            catch (HubException)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
-                Console.WriteLine($"!!!!!! CRITICAL ERROR IN sendMessage !!!!!!");
-                Console.WriteLine($"Exception: {ex}");
-                if (ex.InnerException != null)
+                _logger.LogError(ex, "Critical error in sendMessage for connection {ConnectionId}", Context.ConnectionId);
+                throw new HubException("An error occurred while sending the message.");
+            }
+        }
+
+        private async Task LeaveCurrentRoomAsync(string connectionId)
+        {
+            var (userId, roomIdStr) = _connectionManager.RemoveConnection(connectionId);
+
+            if (userId != null && roomIdStr != null && Guid.TryParse(roomIdStr, out var roomId))
+            {
+                if (Context.Items.TryGetValue("ParticipantActivityId", out var activityIdObj) && activityIdObj is Guid activityId)
                 {
-                    Console.WriteLine($"--- Inner Exception: {ex.InnerException}");
+                    var activity = await _context.ParticipantActivities.FindAsync(activityId);
+                    if (activity != null && activity.LeaveTime == null)
+                    {
+                        activity.LeaveTime = DateTime.UtcNow;
+                        await _context.SaveChangesAsync();
+                    }
+                    Context.Items.Remove("ParticipantActivityId");
                 }
-                throw new HubException("An error occurred while sending the message.", ex);
+
+                await Groups.RemoveFromGroupAsync(connectionId, roomIdStr);
+
+                var userStillInRoom = await _connectionManager.IsUserInRoomAsync(roomId, userId);
+                if (!userStillInRoom)
+                {
+                    var db = _redis.GetDatabase();
+                    var redisKey = $"active_users:{roomIdStr}";
+                    await db.SetRemoveAsync(redisKey, userId);
+
+                    await Clients.OthersInGroup(roomIdStr).SendAsync("userLeft", userId);
+                    _logger.LogInformation("User {UserId} left room {RoomId}", userId, roomIdStr);
+                }
+
+                var isRoomEmpty = await _connectionManager.IsRoomEmptyAsync(roomId);
+                if (isRoomEmpty)
+                {
+                    var activeSession = await _context.RoomSessions
+                        .FirstOrDefaultAsync(rs => rs.RoomId == roomId && rs.EndTime == null);
+                    if (activeSession != null)
+                    {
+                        activeSession.EndTime = DateTime.UtcNow;
+                        await _context.SaveChangesAsync();
+                    }
+                }
             }
         }
 
@@ -246,8 +322,24 @@ namespace VidSync.Signaling.Hubs
         private string GetIpAddress()
         {
             var httpContext = Context.GetHttpContext();
-            var ipAddress = httpContext?.Connection.RemoteIpAddress?.ToString();
-            return ipAddress ?? "Unknown";
+            if (httpContext == null)
+            {
+                return "Unknown";
+            }
+
+            var cfIp = httpContext.Request.Headers["CF-Connecting-IP"].FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(cfIp))
+            {
+                return cfIp;
+            }
+
+            var forwardedFor = httpContext.Request.Headers["X-Forwarded-For"].FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(forwardedFor))
+            {
+                return forwardedFor.Split(',')[0].Trim();
+            }
+
+            return httpContext.Connection.RemoteIpAddress?.ToString() ?? "Unknown";
         }
     }
 }

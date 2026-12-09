@@ -1,4 +1,5 @@
 using System.Net;
+using Microsoft.AspNetCore.HttpOverrides;
 using VidSync.Persistence;
 using VidSync.Signaling.Hubs;
 using VidSync.API.Extensions;
@@ -34,17 +35,29 @@ builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.KnownIPNetworks.Clear();
+    options.KnownProxies.Clear();
+});
+
 // Kestrel sunucu yapılandırması
 builder.WebHost.ConfigureKestrel(serverOptions =>
 {
     serverOptions.Listen(IPAddress.Any, 5123);
-    serverOptions.Listen(IPAddress.Any, 7123, listenOptions =>
+    if (File.Exists("localhost+3.p12"))
     {
-        listenOptions.UseHttps("localhost+3.p12", "changeit");
-    });
+        serverOptions.Listen(IPAddress.Any, 7123, listenOptions =>
+        {
+            listenOptions.UseHttps("localhost+3.p12", "changeit");
+        });
+    }
 });
 
 var app = builder.Build();
+
+app.UseForwardedHeaders();
 
 // Middleware pipeline'ı yapılandırma
 if (app.Environment.IsDevelopment())

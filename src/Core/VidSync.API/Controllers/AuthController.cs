@@ -49,6 +49,7 @@ public class AuthController : ControllerBase
             {
                 user.Id,
                 user.FirstName,
+                user.MiddleName,
                 user.LastName,
                 user.Email,
                 user.UserName
@@ -59,15 +60,6 @@ public class AuthController : ControllerBase
     [HttpPost("register")]
     public async Task<IActionResult> Register([FromBody] UserRegisterDto registerDto)
     {
-        string username = GenerateUsername(registerDto.FirstName, registerDto.MiddleName, registerDto.LastName);
-
-        var userExists = await _userManager.FindByNameAsync(username);
-        if (userExists != null)
-        {
-            ModelState.AddModelError("Username", "Username is already in use.");
-            return ValidationProblem(ModelState);
-        }
-
         var emailExists = await _userManager.FindByEmailAsync(registerDto.Email);
         if (emailExists != null)
         {
@@ -75,13 +67,15 @@ public class AuthController : ControllerBase
             return ValidationProblem(ModelState);
         }
 
+        string username = await GenerateUniqueUsernameAsync(registerDto.FirstName, registerDto.MiddleName, registerDto.LastName);
+
         var user = new User
         {
             UserName = username,
             Email = registerDto.Email,
-            FirstName = registerDto.FirstName ?? "N/A",
-            MiddleName = registerDto.MiddleName ?? "N/A",
-            LastName = registerDto.LastName ?? "N/A",
+            FirstName = registerDto.FirstName.Trim(),
+            MiddleName = registerDto.MiddleName?.Trim() ?? string.Empty,
+            LastName = registerDto.LastName?.Trim() ?? string.Empty,
             SecurityStamp = Guid.NewGuid().ToString(),
             CreatedAt = DateTime.UtcNow
         };
@@ -106,6 +100,7 @@ public class AuthController : ControllerBase
             {
                 user.Id,
                 user.FirstName,
+                user.MiddleName,
                 user.LastName,
                 user.Email,
                 user.UserName
@@ -151,9 +146,24 @@ public class AuthController : ControllerBase
         return Ok(userDto);
     }
 
-    private string GenerateUsername(string firstName, string? middleName, string? lastName)
+    private async Task<string> GenerateUniqueUsernameAsync(string firstName, string? middleName, string? lastName)
     {
-        return firstName.Trim() + middleName?.Trim() + lastName?.Trim();
+        var raw = string.Concat(firstName.Trim(), middleName?.Trim(), lastName?.Trim());
+        var sanitized = new string(raw.Where(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.' or '_').ToArray());
+
+        if (string.IsNullOrEmpty(sanitized))
+        {
+            sanitized = "user";
+        }
+
+        var candidate = sanitized;
+        while (await _userManager.FindByNameAsync(candidate) != null)
+        {
+            var suffix = Guid.NewGuid().ToString("N")[..6];
+            candidate = $"{sanitized}_{suffix}";
+        }
+
+        return candidate;
     }
 
     private string GenerateJwtToken(User user)
@@ -167,14 +177,17 @@ public class AuthController : ControllerBase
             new Claim(ClaimTypes.Role, "User")
         };
 
-        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_configuration["Jwt:Key"] ?? string.Empty));
+        var jwtKey = _configuration["Jwt:Key"] ?? throw new InvalidOperationException("Jwt:Key is not configured.");
+        var durationMinutes = _configuration.GetValue<int?>("Jwt:DurationInMinutes") ?? 60;
+
+        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey));
         var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
 
         var token = new JwtSecurityToken(
             issuer: _configuration["Jwt:Issuer"] ?? string.Empty,
             audience: _configuration["Jwt:Audience"] ?? string.Empty,
             claims: Claims,
-            expires: DateTime.Now.AddMinutes(30),
+            expires: DateTime.UtcNow.AddMinutes(durationMinutes),
             signingCredentials: creds
         );
 

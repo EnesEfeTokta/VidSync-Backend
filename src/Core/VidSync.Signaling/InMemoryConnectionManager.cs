@@ -6,14 +6,16 @@ namespace VidSync.Signaling
     {
         private readonly ConcurrentDictionary<string, string> _connectionToRoomMap = new();
         private readonly ConcurrentDictionary<string, string> _connectionToUserMap = new();
-        private readonly ConcurrentDictionary<string, string> _userToConnectionMap = new();
+        private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> _userConnectionsMap = new();
 
         public void AddConnection(string connectionId, string userId, Guid roomId)
         {
             var roomIdStr = roomId.ToString();
             _connectionToUserMap[connectionId] = userId;
             _connectionToRoomMap[connectionId] = roomIdStr;
-            _userToConnectionMap[userId] = connectionId;
+
+            var connections = _userConnectionsMap.GetOrAdd(userId, _ => new ConcurrentDictionary<string, byte>());
+            connections[connectionId] = 0;
         }
 
         public (string? UserId, string? RoomId) RemoveConnection(string connectionId)
@@ -21,9 +23,13 @@ namespace VidSync.Signaling
             _connectionToRoomMap.TryRemove(connectionId, out var roomId);
             if (_connectionToUserMap.TryRemove(connectionId, out var userId))
             {
-                if (_userToConnectionMap.ContainsKey(userId) && _userToConnectionMap[userId] == connectionId)
+                if (_userConnectionsMap.TryGetValue(userId, out var connections))
                 {
-                    _userToConnectionMap.TryRemove(userId, out _);
+                    connections.TryRemove(connectionId, out _);
+                    if (connections.IsEmpty)
+                    {
+                        _userConnectionsMap.TryRemove(userId, out _);
+                    }
                 }
             }
             return (userId, roomId);
@@ -31,8 +37,12 @@ namespace VidSync.Signaling
 
         public Task<string?> GetConnectionIdAsync(string userId)
         {
-            _userToConnectionMap.TryGetValue(userId, out var connectionId);
-            return Task.FromResult(connectionId);
+            if (_userConnectionsMap.TryGetValue(userId, out var connections))
+            {
+                var connectionId = connections.Keys.FirstOrDefault();
+                return Task.FromResult<string?>(connectionId);
+            }
+            return Task.FromResult<string?>(null);
         }
 
         public Task<IEnumerable<string>> GetUsersInRoomAsync(Guid roomId, string? excludeConnectionId = null)
@@ -53,6 +63,24 @@ namespace VidSync.Signaling
         {
             _connectionToRoomMap.TryGetValue(connectionId, out var roomId);
             return Task.FromResult(roomId);
+        }
+
+        public Task<bool> IsUserInRoomAsync(Guid roomId, string userId)
+        {
+            var roomIdStr = roomId.ToString();
+            var isInRoom = _connectionToRoomMap.Any(kvp =>
+                kvp.Value == roomIdStr &&
+                _connectionToUserMap.TryGetValue(kvp.Key, out var mappedUserId) &&
+                mappedUserId == userId);
+
+            return Task.FromResult(isInRoom);
+        }
+
+        public Task<bool> IsRoomEmptyAsync(Guid roomId)
+        {
+            var roomIdStr = roomId.ToString();
+            var isEmpty = !_connectionToRoomMap.Values.Any(r => r == roomIdStr);
+            return Task.FromResult(isEmpty);
         }
     }
 }

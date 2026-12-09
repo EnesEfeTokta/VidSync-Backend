@@ -1,4 +1,6 @@
+using System.Net;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using VidSync.Domain.DTOs.AiSummaryChat.Request;
 using VidSync.Domain.DTOs.AiSummaryChat.Response;
 using VidSync.Domain.Interfaces;
@@ -11,17 +13,20 @@ namespace VidSync.Persistence.Services
         private readonly IAiServiceClient _aiServiceClient;
         private readonly ICryptoService _cryptoService;
         private readonly IEmailService _emailService;
+        private readonly ILogger<ConversationSummarizationService> _logger;
 
         public ConversationSummarizationService(
             AppDbContext context,
             IAiServiceClient aiServiceClient,
             ICryptoService cryptoService,
-            IEmailService emailService)
+            IEmailService emailService,
+            ILogger<ConversationSummarizationService> logger)
         {
             _context = context;
             _aiServiceClient = aiServiceClient;
             _cryptoService = cryptoService;
             _emailService = emailService;
+            _logger = logger;
         }
 
         public async Task SummarizeAndSaveAsync(Guid roomId)
@@ -47,7 +52,7 @@ namespace VidSync.Persistence.Services
                 return;
             }
 
-            var participants = messages.Select(m => m.Sender).Distinct().ToList();
+            var participants = messages.Select(m => m.Sender).DistinctBy(u => u.Id).ToList();
 
             var payload = new ConversationPayloadRequest
             {
@@ -112,13 +117,17 @@ namespace VidSync.Persistence.Services
             {
                 try
                 {
+                    var encodedName = WebUtility.HtmlEncode(participant.FullName);
+                    var encodedRoomName = WebUtility.HtmlEncode(roomName);
+                    var encodedSummary = WebUtility.HtmlEncode(summaryResponse.Summary ?? string.Empty).Replace("\n", "<br>");
+
                     var body = $@"
                 <html>
                 <body>
-                    <h3>Merhaba {participant.FullName},</h3>
-                    <p>'{roomName}' başlıklı toplantının özeti aşağıdadır:</p>
+                    <h3>Merhaba {encodedName},</h3>
+                    <p>'{encodedRoomName}' başlıklı toplantının özeti aşağıdadır:</p>
                     <hr>
-                    <p><i>{summaryResponse.Summary.Replace("\n", "<br>")}</i></p>
+                    <p><i>{encodedSummary}</i></p>
                     <hr>
                     <p>İyi günler dileriz,<br>VidSync Ekibi</p>
                 </body>
@@ -128,7 +137,7 @@ namespace VidSync.Persistence.Services
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine($"E-posta gönderilemedi: {participant.Email}. Hata: {ex.Message}");
+                    _logger.LogError(ex, "E-posta gönderilemedi: {Email}", participant.Email);
                 }
             }
         }

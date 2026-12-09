@@ -15,55 +15,78 @@ namespace VidSync.API.Controllers
     {
         private readonly AppDbContext _context;
         private readonly IConversationSummarizationService _summarizationService;
+        private readonly ICryptoService _cryptoService;
 
-        public RoomsController(AppDbContext context, IConversationSummarizationService summarizationService)
+        public RoomsController(
+            AppDbContext context,
+            IConversationSummarizationService summarizationService,
+            ICryptoService cryptoService)
         {
             _context = context;
             _summarizationService = summarizationService;
+            _cryptoService = cryptoService;
         }
 
         [HttpGet]
         public async Task<IActionResult> GetRooms()
         {
-            var rooms = await _context.Rooms.ToListAsync();
-            if (rooms == null || !rooms.Any())
+            var rooms = await _context.Rooms
+                .AsNoTracking()
+                .OrderByDescending(r => r.CreatedAt)
+                .ToListAsync();
+
+            foreach (var room in rooms)
             {
-                ModelState.AddModelError("Room", "No rooms found.");
-                return ValidationProblem(ModelState);
+                room.Summary = DecryptSummarySafe(room.Summary);
             }
+
             return Ok(rooms);
         }
 
         [HttpGet("{id}")]
         public async Task<IActionResult> GetRoom(Guid id)
         {
-            var room = await _context.Rooms.FindAsync(id);
+            var room = await _context.Rooms.AsNoTracking().FirstOrDefaultAsync(r => r.Id == id);
 
             if (room == null)
             {
-                ModelState.AddModelError("Room", "Room not found.");
-                return ValidationProblem(ModelState);
+                return NotFound(new { message = "Room not found." });
             }
 
+            room.Summary = DecryptSummarySafe(room.Summary);
             return Ok(room);
         }
 
         [HttpPost]
         public async Task<IActionResult> CreateRoom([FromBody] CreateRoomDto createRoomDto)
         {
+            var normalizedName = createRoomDto.Name.Trim();
             var existingRoom = await _context.Rooms
-                .FirstOrDefaultAsync(r => r.Name.ToLower() == createRoomDto.Name.ToLower());
+                .FirstOrDefaultAsync(r => r.Name.ToLower() == normalizedName.ToLower());
             if (existingRoom != null)
             {
                 ModelState.AddModelError("Room", "Room name is already in use.");
                 return ValidationProblem(ModelState);
             }
 
+            DateTime? expiresAtUtc = createRoomDto.ExpiresAt.HasValue
+                ? (createRoomDto.ExpiresAt.Value.Kind == DateTimeKind.Unspecified
+                    ? DateTime.SpecifyKind(createRoomDto.ExpiresAt.Value, DateTimeKind.Utc)
+                    : createRoomDto.ExpiresAt.Value.ToUniversalTime())
+                : null;
+
+            if (expiresAtUtc.HasValue && expiresAtUtc.Value <= DateTime.UtcNow)
+            {
+                ModelState.AddModelError("ExpiresAt", "Expiration date must be in the future.");
+                return ValidationProblem(ModelState);
+            }
+
             var room = new Room
             {
-                Name = createRoomDto.Name,
+                Name = normalizedName,
                 CreatedAt = DateTime.UtcNow,
-                ExpiresAt = createRoomDto.ExpiresAt,
+                ExpiresAt = expiresAtUtc,
+                IsActive = true
             };
             _context.Rooms.Add(room);
             await _context.SaveChangesAsync();
@@ -83,27 +106,40 @@ namespace VidSync.API.Controllers
                 return ValidationProblem(ModelState);
             }
 
-            var messages = await _context.Messages
+            var rawMessages = await _context.Messages
+                .AsNoTracking()
                 .Where(m => m.RoomId == roomId)
                 .OrderBy(m => m.SentAt)
                 .Skip((pageNumber - 1) * pageSize)
                 .Take(pageSize)
-                .Select(m => new MessageDto
+                .Select(m => new
                 {
-                    Id = m.Id,
-                    RoomId = m.RoomId,
-                    SenderId = m.SenderId,
-                    Content = m.Content,
-                    SenderName = $"{m.Sender.FirstName} {m.Sender.MiddleName} {m.Sender.LastName}",
-                    SentAt = m.SentAt
+                    m.Id,
+                    m.RoomId,
+                    m.SenderId,
+                    m.Content,
+                    m.Sender.FirstName,
+                    m.Sender.MiddleName,
+                    m.Sender.LastName,
+                    m.SentAt
                 })
                 .ToListAsync();
+
+            var messages = rawMessages.Select(m => new MessageDto
+            {
+                Id = m.Id,
+                RoomId = m.RoomId,
+                SenderId = m.SenderId,
+                Content = m.Content,
+                SenderName = string.Join(" ", new[] { m.FirstName, m.MiddleName, m.LastName }.Where(s => !string.IsNullOrWhiteSpace(s))),
+                SentAt = m.SentAt
+            }).ToList();
 
             return Ok(messages);
         }
         
         [HttpPost("{roomId}/summarize")]
-        [ProducesResponseType(StatusCodes.Status202Accepted)]
+        [ProducesResponseType(StatusCodes.Status200OK)]
         [ProducesResponseType(StatusCodes.Status404NotFound)]
         [ProducesResponseType(StatusCodes.Status502BadGateway)]
         public async Task<IActionResult> SummarizeRoomContent(Guid roomId)
@@ -112,7 +148,7 @@ namespace VidSync.API.Controllers
             {
                 await _summarizationService.SummarizeAndSaveAsync(roomId);
                 
-                return Accepted(new { message = "Summarization process has been initiated." });
+                return Ok(new { message = "Summarization completed successfully." });
             }
             catch (KeyNotFoundException ex)
             {
@@ -125,6 +161,23 @@ namespace VidSync.API.Controllers
             catch
             {
                 return StatusCode(StatusCodes.Status500InternalServerError, new { message = "An unexpected error occurred." });
+            }
+        }
+
+        private string? DecryptSummarySafe(string? encryptedSummary)
+        {
+            if (string.IsNullOrEmpty(encryptedSummary))
+            {
+                return encryptedSummary;
+            }
+
+            try
+            {
+                return _cryptoService.Decrypt(encryptedSummary);
+            }
+            catch
+            {
+                return null;
             }
         }
     }

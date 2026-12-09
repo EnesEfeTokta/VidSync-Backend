@@ -7,5 +7,7 @@ namespace VidSync.Signaling
         Task<string?> GetConnectionIdAsync(string userId);
         Task<IEnumerable<string>> GetUsersInRoomAsync(Guid roomId, string? excludeConnectionId = null);
         Task<string?> GetRoomForConnectionAsync(string connectionId);
+        Task<bool> IsUserInRoomAsync(Guid roomId, string userId);
+        Task<bool> IsRoomEmptyAsync(Guid roomId);
     }
 }

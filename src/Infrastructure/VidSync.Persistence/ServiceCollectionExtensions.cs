@@ -61,6 +61,12 @@ public static class ServiceCollectionExtensions
         .AddRoles<IdentityRole<Guid>>()
         .AddEntityFrameworkStores<AppDbContext>();
 
+        var jwtKey = configuration["Jwt:Key"];
+        if (string.IsNullOrWhiteSpace(jwtKey))
+        {
+            throw new InvalidOperationException("Jwt:Key is not configured.");
+        }
+
         services.AddAuthentication(options =>
         {
             options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
@@ -77,7 +83,7 @@ public static class ServiceCollectionExtensions
                 ValidAudience = configuration["Jwt:Audience"],
                 ValidateLifetime = true,
                 ValidateIssuerSigningKey = true,
-                IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(configuration["Jwt:Key"]!)),
+                IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)),
                 NameClaimType = ClaimTypes.NameIdentifier
             };
             options.Events = new JwtBearerEvents
@@ -86,7 +92,8 @@ public static class ServiceCollectionExtensions
                 {
                     var accessToken = context.Request.Query["access_token"];
                     var path = context.HttpContext.Request.Path;
-                    if (!string.IsNullOrEmpty(accessToken) && (path.StartsWithSegments("/communicationhub")))
+                    if (!string.IsNullOrEmpty(accessToken) &&
+                        (path.StartsWithSegments("/communicationhub") || path.StartsWithSegments("/transcriptionhub")))
                     {
                         context.Token = accessToken;
                     }

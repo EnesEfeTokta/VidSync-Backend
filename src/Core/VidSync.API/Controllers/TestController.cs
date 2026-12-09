@@ -1,4 +1,5 @@
-using System.Threading.Tasks;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using VidSync.Domain.Interfaces;
 
@@ -21,10 +22,20 @@ namespace VidSync.API.Controllers
             return Ok("API is working!");
         }
 
-        [HttpGet("send-test-email")]
-        public async Task<IActionResult> SendTestEmail()
+        [Authorize]
+        [HttpPost("send-test-email")]
+        public async Task<IActionResult> SendTestEmail([FromQuery] string? toEmail = null)
         {
-            await _emailService.SendEmailAsync("enesefetkta009@gmail.com", "Test Email", "<h1>This is a test email</h1>");
+            var recipient = !string.IsNullOrWhiteSpace(toEmail)
+                ? toEmail
+                : User.FindFirstValue(ClaimTypes.Email);
+
+            if (string.IsNullOrWhiteSpace(recipient))
+            {
+                return BadRequest(new { message = "Recipient email is required." });
+            }
+
+            await _emailService.SendEmailAsync(recipient, "Test Email", "<h1>This is a test email</h1>");
             return Ok("Test email sent.");
         }
     }

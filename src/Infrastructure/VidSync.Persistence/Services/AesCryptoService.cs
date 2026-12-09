@@ -1,17 +1,17 @@
-using System;
-using System.Runtime.Intrinsics.Arm;
 using Microsoft.Extensions.Options;
 using VidSync.Domain.Interfaces;
 using VidSync.Persistence.Configurations;
 using System.Security.Cryptography;
-using System.IO;
 
 namespace VidSync.Persistence.Services;
 
 public class AesCryptoService : ICryptoService
 {
+    private const string VersionPrefix = "v2:";
+    private const int IvByteLength = 16;
+
     private readonly byte[] _key;
-    private readonly byte[] _iv;
+    private readonly byte[] _legacyIv;
 
     public AesCryptoService(IOptions<CryptoSettings> cryptoSettings)
     {
@@ -21,8 +21,18 @@ public class AesCryptoService : ICryptoService
         }
 
         _key = Convert.FromBase64String(cryptoSettings.Value.Key);
-        _iv = Convert.FromBase64String(cryptoSettings.Value.IV);
+        _legacyIv = Convert.FromBase64String(cryptoSettings.Value.IV);
+
+        if (_key.Length is not (16 or 24 or 32))
+        {
+            throw new ArgumentException("AES key must be 128, 192, or 256 bits.", nameof(cryptoSettings));
+        }
+        if (_legacyIv.Length != IvByteLength)
+        {
+            throw new ArgumentException("AES IV must be 128 bits (16 bytes).", nameof(cryptoSettings));
+        }
     }
+
     public string Encrypt(string plainText)
     {
         if (string.IsNullOrEmpty(plainText))
@@ -30,26 +40,23 @@ public class AesCryptoService : ICryptoService
             throw new ArgumentNullException(nameof(plainText));
         }
 
-        using (var aes = System.Security.Cryptography.Aes.Create())
+        using var aes = Aes.Create();
+        aes.Key = _key;
+        aes.GenerateIV();
+
+        using var encryptor = aes.CreateEncryptor(aes.Key, aes.IV);
+        using var ms = new MemoryStream();
+        ms.Write(aes.IV, 0, aes.IV.Length);
+
+        using (var cs = new CryptoStream(ms, encryptor, CryptoStreamMode.Write))
+        using (var sw = new StreamWriter(cs))
         {
-            aes.Key = _key;
-            aes.IV = _iv;
-
-            var encryptor = aes.CreateEncryptor(aes.Key, aes.IV);
-
-            using (var ms = new MemoryStream())
-            {
-                using (var cs = new CryptoStream(ms, encryptor, CryptoStreamMode.Write))
-                {
-                    using (var sw = new StreamWriter(cs))
-                    {
-                        sw.Write(plainText);
-                    }
-                    return Convert.ToBase64String(ms.ToArray());
-                }
-            }
+            sw.Write(plainText);
         }
+
+        return VersionPrefix + Convert.ToBase64String(ms.ToArray());
     }
+
     public string Decrypt(string cipherText)
     {
         if (string.IsNullOrEmpty(cipherText))
@@ -57,23 +64,39 @@ public class AesCryptoService : ICryptoService
             throw new ArgumentNullException(nameof(cipherText));
         }
 
-        using (var aes = System.Security.Cryptography.Aes.Create())
+        if (cipherText.StartsWith(VersionPrefix, StringComparison.Ordinal))
+        {
+            var payload = Convert.FromBase64String(cipherText[VersionPrefix.Length..]);
+            if (payload.Length <= IvByteLength)
+            {
+                throw new CryptographicException("Invalid encrypted payload.");
+            }
+
+            var iv = new byte[IvByteLength];
+            Buffer.BlockCopy(payload, 0, iv, 0, IvByteLength);
+
+            using var aes = Aes.Create();
+            aes.Key = _key;
+            aes.IV = iv;
+
+            using var decryptor = aes.CreateDecryptor(aes.Key, aes.IV);
+            using var ms = new MemoryStream(payload, IvByteLength, payload.Length - IvByteLength);
+            using var cs = new CryptoStream(ms, decryptor, CryptoStreamMode.Read);
+            using var sr = new StreamReader(cs);
+            return sr.ReadToEnd();
+        }
+
+        // Legacy static-IV fallback for previously encrypted records.
+        using (var aes = Aes.Create())
         {
             aes.Key = _key;
-            aes.IV = _iv;
+            aes.IV = _legacyIv;
 
-            var decryptor = aes.CreateDecryptor(aes.Key, aes.IV);
-
-            using (var ms = new MemoryStream(Convert.FromBase64String(cipherText)))
-            {
-                using (var cs = new CryptoStream(ms, decryptor, CryptoStreamMode.Read))
-                {
-                    using (var sr = new StreamReader(cs))
-                    {
-                        return sr.ReadToEnd();
-                    }
-                }
-            }
+            using var decryptor = aes.CreateDecryptor(aes.Key, aes.IV);
+            using var ms = new MemoryStream(Convert.FromBase64String(cipherText));
+            using var cs = new CryptoStream(ms, decryptor, CryptoStreamMode.Read);
+            using var sr = new StreamReader(cs);
+            return sr.ReadToEnd();
         }
     }
 }
