@@ -47,12 +47,28 @@ namespace VidSync.Persistence.Services
                 .AsNoTracking()
                 .ToListAsync();
 
-            if (!messages.Any())
+            var transcripts = await _context.TranscriptSegments
+                .Where(t => t.RoomId == roomId)
+                .Include(t => t.Speaker)
+                .OrderBy(t => t.SpokenAt)
+                .AsNoTracking()
+                .ToListAsync();
+
+            if (!messages.Any() && !transcripts.Any())
             {
                 return;
             }
 
-            var participants = messages.Select(m => m.Sender).DistinctBy(u => u.Id).ToList();
+            var participants = messages.Select(m => m.Sender)
+                .Concat(transcripts.Select(t => t.Speaker))
+                .DistinctBy(u => u.Id)
+                .ToList();
+
+            var timeline = messages
+                .Select(m => (Timestamp: m.SentAt, SenderId: m.SenderId, Content: $"[Sohbet] {m.Content}"))
+                .Concat(transcripts.Select(t => (Timestamp: t.SpokenAt, SenderId: t.SpeakerId, Content: $"[Sesli] {t.Text}")))
+                .OrderBy(item => item.Timestamp)
+                .ToList();
 
             var payload = new ConversationPayloadRequest
             {
@@ -71,12 +87,12 @@ namespace VidSync.Persistence.Services
                     Email = p.Email ?? string.Empty,
                     Role = "Participant"
                 }).ToList(),
-                ChatHistory = messages.Select((msg, index) => new ChatMessageRequestDto
+                ChatHistory = timeline.Select((item, index) => new ChatMessageRequestDto
                 {
                     MessageId = index + 1,
-                    SenderId = msg.SenderId.ToString(),
-                    Message = msg.Content,
-                    Timestamp = msg.SentAt.ToString("HH:mm:ss")
+                    SenderId = item.SenderId.ToString(),
+                    Message = item.Content,
+                    Timestamp = item.Timestamp.ToString("HH:mm:ss")
                 }).ToList()
             };
 

@@ -37,9 +37,14 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IConversationSummarizationService, ConversationSummarizationService>();
 
         // AI Service için HttpClient Factory
+        var aiBaseUrl = new Uri(configuration["AiService:BaseUrl"] ?? throw new InvalidOperationException("AiService:BaseUrl is not configured."));
         services.AddHttpClient<IAiServiceClient, AiServiceClient>(client =>
         {
-            client.BaseAddress = new Uri(configuration["AiService:BaseUrl"] ?? throw new InvalidOperationException("AiService:BaseUrl is not configured."));
+            client.BaseAddress = aiBaseUrl;
+        });
+        services.AddHttpClient<ISpeechToTextService, AiSpeechToTextClient>(client =>
+        {
+            client.BaseAddress = aiBaseUrl;
         });
 
         return services;

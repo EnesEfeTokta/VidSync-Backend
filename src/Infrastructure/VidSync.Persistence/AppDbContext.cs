@@ -20,6 +20,7 @@ public class AppDbContext : IdentityDbContext<User, IdentityRole<Guid>, Guid>
     public new DbSet<User> Users { get; set; } = null!;
     public DbSet<Room> Rooms { get; set; } = null!;
     public DbSet<Message> Messages { get; set; } = null!;
+    public DbSet<TranscriptSegment> TranscriptSegments { get; set; } = null!;
     public DbSet<RoomSession> RoomSessions { get; set; } = null!;
     public DbSet<ParticipantActivity> ParticipantActivities { get; set; } = null!;
 
@@ -105,6 +106,27 @@ public class AppDbContext : IdentityDbContext<User, IdentityRole<Guid>, Guid>
                   .OnDelete(DeleteBehavior.Cascade);
 
             entity.HasIndex(e => e.JoinTime);
+        });
+
+        modelBuilder.Entity<TranscriptSegment>(entity =>
+        {
+            entity.ToTable("TranscriptSegments");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Text).IsRequired(true).HasColumnType("text").HasConversion(encryptedConverter);
+            entity.Property(e => e.Language).IsRequired(true).HasMaxLength(16).HasDefaultValue("tr-TR");
+            entity.Property(e => e.SpokenAt).IsRequired(true).HasColumnType("timestamp with time zone").HasDefaultValueSql("NOW()");
+
+            entity.HasOne(e => e.Speaker)
+                  .WithMany()
+                  .HasForeignKey(e => e.SpeakerId)
+                  .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(e => e.Room)
+                  .WithMany()
+                  .HasForeignKey(e => e.RoomId)
+                  .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasIndex(e => new { e.RoomId, e.SpokenAt });
         });
     }
 }

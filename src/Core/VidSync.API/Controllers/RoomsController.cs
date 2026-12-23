@@ -137,6 +137,52 @@ namespace VidSync.API.Controllers
 
             return Ok(messages);
         }
+
+        [HttpGet("{roomId}/transcripts")]
+        public async Task<ActionResult<IEnumerable<TranscriptSegmentDto>>> GetRoomTranscripts(Guid roomId, [FromQuery] int pageNumber = 1, [FromQuery] int pageSize = 50)
+        {
+            const int maxPageSize = 100;
+            pageSize = Math.Min(pageSize, maxPageSize);
+
+            if (pageNumber <= 0 || pageSize <= 0)
+            {
+                ModelState.AddModelError("Pagination", "Page number and page size must be greater than zero.");
+                return ValidationProblem(ModelState);
+            }
+
+            var rawTranscripts = await _context.TranscriptSegments
+                .AsNoTracking()
+                .Where(t => t.RoomId == roomId)
+                .OrderBy(t => t.SpokenAt)
+                .Skip((pageNumber - 1) * pageSize)
+                .Take(pageSize)
+                .Select(t => new
+                {
+                    t.Id,
+                    t.RoomId,
+                    t.SpeakerId,
+                    t.Text,
+                    t.Language,
+                    t.Speaker.FirstName,
+                    t.Speaker.MiddleName,
+                    t.Speaker.LastName,
+                    t.SpokenAt
+                })
+                .ToListAsync();
+
+            var transcripts = rawTranscripts.Select(t => new TranscriptSegmentDto
+            {
+                Id = t.Id,
+                RoomId = t.RoomId,
+                SpeakerId = t.SpeakerId,
+                Text = t.Text,
+                Language = t.Language,
+                SpeakerName = string.Join(" ", new[] { t.FirstName, t.MiddleName, t.LastName }.Where(s => !string.IsNullOrWhiteSpace(s))),
+                SpokenAt = t.SpokenAt
+            }).ToList();
+
+            return Ok(transcripts);
+        }
         
         [HttpPost("{roomId}/summarize")]
         [ProducesResponseType(StatusCodes.Status200OK)]
