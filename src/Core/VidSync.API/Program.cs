@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
 using VidSync.Persistence;
 using VidSync.Signaling.Hubs;
+using VidSync.API.Endpoints;
 using VidSync.API.Extensions;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -34,7 +35,6 @@ builder.Services.AddIdentityServices(configuration);
 builder.Services.AddSignalingServices();
 
 // Web API katmanına özgü servisler
-builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
@@ -81,7 +81,12 @@ app.UseCors(MyAllowSpecificOrigins);
 app.UseAuthentication();
 app.UseAuthorization();
 
-app.MapControllers();
+// Minimal API endpoint'leri
+app.MapAuthEndpoints();
+app.MapRoomEndpoints();
+app.MapAiEndpoints();
+app.MapSystemEndpoints();
+app.MapTestEndpoints();
 
 // SignalR Hub endpoint'leri
 app.MapHub<CommunicationHub>("/communicationhub");
