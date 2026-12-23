@@ -20,6 +20,9 @@ services:
     depends_on:
       - db
       - redis
+    networks:
+      - default
+      - tunnel-net
     restart: unless-stopped
 
   db:
@@ -42,15 +45,10 @@ services:
       - "6379:6379"
     restart: unless-stopped
 
-  cloudflared:
-    image: cloudflare/cloudflared:latest
-    container_name: vidsync_cloudflared
-    profiles: ["tunnel"]
-    restart: unless-stopped
-    command: tunnel run --token ${CLOUDFLARE_TUNNEL_TOKEN}
-    depends_on:
-      - api
-
 volumes:
   vidsync_data:
     driver: local
+
+networks:
+  tunnel-net:
+    external: true
