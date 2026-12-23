@@ -14,6 +14,7 @@ services:
       - JWT__Key=${JWT__Key}
       - JWT__Issuer=${JWT__Issuer}
       - JWT__Audience=${JWT__Audience}
+      - AiService__BaseUrl=${AI_SERVICE_BASE_URL:-http://host.docker.internal:8000}
     volumes:
       - ./src/Core/VidSync.API/localhost+3.p12:/app/localhost+3.p12:ro
     depends_on:

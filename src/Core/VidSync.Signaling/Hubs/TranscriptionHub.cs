@@ -112,6 +112,35 @@ public class TranscriptionHub : Hub
         }
     }
 
+    public async Task TranscribeAudio(string sessionId, byte[] audioData, string language = "tr-TR")
+    {
+        if (!Guid.TryParse(sessionId, out var roomId))
+        {
+            throw new HubException("sessionId must be a valid room Guid.");
+        }
+
+        if (audioData == null || audioData.Length == 0)
+        {
+            return;
+        }
+
+        var userIdStr = Context.User?.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (!Guid.TryParse(userIdStr, out var speakerId))
+        {
+            throw new HubException("User is not authenticated.");
+        }
+
+        var text = await _speechToTextService.TranscribeChunkAsync(audioData, language, Context.ConnectionAborted);
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return;
+        }
+
+        await SaveTranscriptSegmentAsync(roomId, speakerId, text, language);
+        var speakerInfo = await BuildSpeakerInfoAsync(speakerId);
+        await Clients.Group(sessionId).SendAsync("ReceiveTranscript", text, true, speakerInfo);
+    }
+
     public async Task SendTranscriptionResult(string sessionId, string transcript, bool isFinal, string language = "tr-TR")
     {
         if (!Guid.TryParse(sessionId, out var roomId))

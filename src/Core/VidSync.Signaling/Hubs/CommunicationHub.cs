@@ -130,6 +130,11 @@ namespace VidSync.Signaling.Hubs
             _logger.LogInformation("User {UserName} ({IpAddress}) joined room {RoomId}", currentUser.UserName, ipAddress, roomIdStr);
         }
 
+        public async Task leaveRoom(Guid roomId)
+        {
+            await LeaveCurrentRoomAsync(Context.ConnectionId);
+        }
+
         public override async Task OnDisconnectedAsync(Exception? exception)
         {
             await LeaveCurrentRoomAsync(Context.ConnectionId);

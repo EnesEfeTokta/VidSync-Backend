@@ -1,4 +1,5 @@
 using System.Net.Http.Json;
+using System.Text.Json.Serialization;
 using VidSync.Domain.DTOs.AiSummaryChat.Request;
 using VidSync.Domain.DTOs.AiSummaryChat.Response;
 using VidSync.Domain.Interfaces;
@@ -26,5 +27,25 @@ public class AiServiceClient : IAiServiceClient
 
         var result = await response.Content.ReadFromJsonAsync<ConversationSummaryResponse>();
         return result ?? throw new HttpRequestException("AI service returned null response");
+    }
+
+    public async Task<string> AskChatbotAsync(string query, CancellationToken cancellationToken = default)
+    {
+        var response = await _httpClient.PostAsJsonAsync("chatbot", new { query }, cancellationToken);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            var errorContent = await response.Content.ReadAsStringAsync(cancellationToken);
+            throw new HttpRequestException($"AI chatbot failed with status code {response.StatusCode}. Response: {errorContent}");
+        }
+
+        var result = await response.Content.ReadFromJsonAsync<ChatbotApiResponse>(cancellationToken: cancellationToken);
+        return result?.Response ?? string.Empty;
+    }
+
+    private sealed class ChatbotApiResponse
+    {
+        [JsonPropertyName("response")]
+        public string? Response { get; set; }
     }
 }

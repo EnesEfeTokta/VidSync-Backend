@@ -6,4 +6,5 @@ namespace VidSync.Domain.Interfaces;
 public interface IAiServiceClient
 {
     Task<ConversationSummaryResponse> GetSummaryAsync(ConversationPayloadRequest payload);
+    Task<string> AskChatbotAsync(string query, CancellationToken cancellationToken = default);
 }
