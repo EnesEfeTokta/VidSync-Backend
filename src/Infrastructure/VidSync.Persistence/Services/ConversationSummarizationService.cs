@@ -56,11 +56,35 @@ namespace VidSync.Persistence.Services
 
             if (!messages.Any() && !transcripts.Any())
             {
-                return;
+                throw new InvalidOperationException("Özetlenecek sohbet veya sesli konuşma kaydı bulunamadı.");
             }
+
+            var sessionIds = await _context.RoomSessions
+                .AsNoTracking()
+                .Where(rs => rs.RoomId == roomId)
+                .Select(rs => rs.Id)
+                .ToListAsync();
+
+            var activityUserIds = sessionIds.Count == 0
+                ? new List<Guid>()
+                : await _context.ParticipantActivities
+                    .AsNoTracking()
+                    .Where(pa => sessionIds.Contains(pa.RoomSessionId))
+                    .Select(pa => pa.UserId)
+                    .Distinct()
+                    .ToListAsync();
+
+            var activityUsers = activityUserIds.Count == 0
+                ? new List<VidSync.Domain.Entities.User>()
+                : await _context.Users
+                    .AsNoTracking()
+                    .Where(u => activityUserIds.Contains(u.Id))
+                    .ToListAsync();
 
             var participants = messages.Select(m => m.Sender)
                 .Concat(transcripts.Select(t => t.Speaker))
+                .Concat(activityUsers)
+                .Where(u => u != null)
                 .DistinctBy(u => u.Id)
                 .ToList();
 

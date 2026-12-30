@@ -19,6 +19,12 @@ services:
       - Turn__Url=${TURN_URL:-}
       - Turn__Username=${TURN_USERNAME:-}
       - Turn__Credential=${TURN_CREDENTIAL:-}
+      - SMTP__Host=${SMTP_HOST:-}
+      - SMTP__Port=${SMTP_PORT:-587}
+      - SMTP__NetworkCredentialMail=${SMTP_USERNAME:-}
+      - SMTP__NetworkCredentialPassword=${SMTP_PASSWORD:-}
+      - SMTP__SenderMail=${SMTP_SENDER_EMAIL:-}
+      - SMTP__SenderName=${SMTP_SENDER_NAME:-VidSync}
     volumes:
       - ./src/Core/VidSync.API/localhost+3.p12:/app/localhost+3.p12:ro
     depends_on:

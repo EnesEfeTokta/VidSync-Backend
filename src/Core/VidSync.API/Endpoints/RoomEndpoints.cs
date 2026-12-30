@@ -238,6 +238,10 @@ public static class RoomEndpoints
             {
                 return Results.NotFound(new { message = ex.Message });
             }
+            catch (InvalidOperationException ex)
+            {
+                return Results.BadRequest(new { message = ex.Message });
+            }
             catch (HttpRequestException ex)
             {
                 return Results.Json(
