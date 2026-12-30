@@ -197,6 +197,45 @@ namespace VidSync.Signaling.Hubs
             }
         }
 
+        public async Task toggleHand(bool isRaised)
+        {
+            var userId = Context.UserIdentifier;
+            if (string.IsNullOrEmpty(userId))
+            {
+                throw new HubException("User is not authenticated.");
+            }
+
+            var roomIdString = await _connectionManager.GetRoomForConnectionAsync(Context.ConnectionId);
+            if (string.IsNullOrEmpty(roomIdString))
+            {
+                throw new HubException("You must join a room first.");
+            }
+
+            await Clients.OthersInGroup(roomIdString).SendAsync("handStateChanged", userId, isRaised);
+        }
+
+        public async Task sendReaction(string emoji)
+        {
+            if (string.IsNullOrWhiteSpace(emoji) || emoji.Length > 16)
+            {
+                throw new HubException("Invalid reaction.");
+            }
+
+            var userId = Context.UserIdentifier;
+            if (string.IsNullOrEmpty(userId))
+            {
+                throw new HubException("User is not authenticated.");
+            }
+
+            var roomIdString = await _connectionManager.GetRoomForConnectionAsync(Context.ConnectionId);
+            if (string.IsNullOrEmpty(roomIdString))
+            {
+                throw new HubException("You must join a room first.");
+            }
+
+            await Clients.OthersInGroup(roomIdString).SendAsync("receiveReaction", userId, emoji.Trim());
+        }
+
         public async Task sendMessage(string messageContent)
         {
             if (string.IsNullOrWhiteSpace(messageContent))
