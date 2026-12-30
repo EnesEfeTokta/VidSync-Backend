@@ -14,8 +14,8 @@ services:
       - JWT__Key=${JWT__Key}
       - JWT__Issuer=${JWT__Issuer}
       - JWT__Audience=${JWT__Audience}
-      - AiService__BaseUrl=${AI_SERVICE_BASE_URL:-http://host.docker.internal:8000}
-      - Ollama__BaseUrl=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      - AiService__BaseUrl=${AI_SERVICE_BASE_URL:-http://ai:8000}
+      - Ollama__BaseUrl=${OLLAMA_BASE_URL:-http://ollama:11434}
       - Turn__Url=${TURN_URL:-}
       - Turn__Username=${TURN_USERNAME:-}
       - Turn__Credential=${TURN_CREDENTIAL:-}
