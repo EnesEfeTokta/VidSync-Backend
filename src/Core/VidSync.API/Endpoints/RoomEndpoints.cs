@@ -219,7 +219,9 @@ public static class RoomEndpoints
         group.MapPost("/{roomId:guid}/summarize", async (
             Guid roomId,
             HttpRequest httpRequest,
-            IConversationSummarizationService summarizationService) =>
+            AppDbContext context,
+            IServiceScopeFactory scopeFactory,
+            ILoggerFactory loggerFactory) =>
         {
             SummarizeRoomRequest? request = null;
             if (httpRequest.ContentLength is > 0 && httpRequest.HasJsonContentType())
@@ -227,33 +229,41 @@ public static class RoomEndpoints
                 request = await httpRequest.ReadFromJsonAsync<SummarizeRoomRequest>();
             }
 
-            var resolvedModel = SystemEndpoints.ResolveOllamaTag(request?.ModelId) ?? request?.ModelId;
+            var roomExists = await context.Rooms.AsNoTracking().AnyAsync(r => r.Id == roomId);
+            if (!roomExists)
+            {
+                return Results.NotFound(new { message = $"Room with ID {roomId} not found." });
+            }
 
-            try
+            var hasContent = await context.Messages.AsNoTracking().AnyAsync(m => m.RoomId == roomId)
+                || await context.TranscriptSegments.AsNoTracking().AnyAsync(t => t.RoomId == roomId);
+            if (!hasContent)
             {
-                await summarizationService.SummarizeAndSaveAsync(roomId, resolvedModel);
-                return Results.Ok(new { message = "Summarization completed successfully." });
+                return Results.BadRequest(new { message = "Özetlenecek sohbet veya sesli konuşma kaydı bulunamadı." });
             }
-            catch (KeyNotFoundException ex)
+
+            var resolvedModel = SystemEndpoints.ResolveOllamaTag(request?.ModelId) ?? request?.ModelId;
+            var logger = loggerFactory.CreateLogger("RoomSummarize");
+
+            _ = Task.Run(async () =>
             {
-                return Results.NotFound(new { message = ex.Message });
-            }
-            catch (InvalidOperationException ex)
+                using var scope = scopeFactory.CreateScope();
+                var summarizationService = scope.ServiceProvider.GetRequiredService<IConversationSummarizationService>();
+                try
+                {
+                    await summarizationService.SummarizeAndSaveAsync(roomId, resolvedModel);
+                    logger.LogInformation("Background summarization completed for room {RoomId}", roomId);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogError(ex, "Background summarization failed for room {RoomId}", roomId);
+                }
+            });
+
+            return Results.Accepted(value: new
             {
-                return Results.BadRequest(new { message = ex.Message });
-            }
-            catch (HttpRequestException ex)
-            {
-                return Results.Json(
-                    new { message = "The AI service is currently unavailable.", details = ex.Message },
-                    statusCode: StatusCodes.Status502BadGateway);
-            }
-            catch
-            {
-                return Results.Json(
-                    new { message = "An unexpected error occurred." },
-                    statusCode: StatusCodes.Status500InternalServerError);
-            }
+                message = "Toplantı özeti arka planda hazırlanıyor ve katılımcıların e-postalarına gönderilecek."
+            });
         });
 
         return app;

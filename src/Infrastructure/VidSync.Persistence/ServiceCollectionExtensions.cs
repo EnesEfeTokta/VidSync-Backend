@@ -57,7 +57,7 @@ public static class ServiceCollectionExtensions
         services.AddHttpClient<IAiServiceClient, AiServiceClient>(client =>
         {
             client.BaseAddress = aiBaseUrl;
-            client.Timeout = TimeSpan.FromSeconds(120);
+            client.Timeout = TimeSpan.FromMinutes(10);
         });
         services.AddHttpClient<ISpeechToTextService, AiSpeechToTextClient>(client =>
         {
