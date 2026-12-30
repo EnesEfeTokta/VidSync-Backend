@@ -119,11 +119,13 @@ namespace VidSync.Signaling.Hubs
 
             var existingParticipants = otherUserIdsInRoom.Count == 0
                 ? new List<object>()
-                : await _context.Users
+                : (await _context.Users
                     .AsNoTracking()
                     .Where(u => otherUserIdsInRoom.Contains(u.Id))
+                    .Select(u => new { u.Id, u.FirstName })
+                    .ToListAsync())
                     .Select(u => (object)new { id = u.Id.ToString(), firstName = u.FirstName })
-                    .ToListAsync();
+                    .ToList();
 
             await Clients.Caller.SendAsync("existingParticipants", existingParticipants);
 
