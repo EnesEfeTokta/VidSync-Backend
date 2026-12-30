@@ -221,14 +221,17 @@ public static class RoomEndpoints
             HttpRequest httpRequest,
             IConversationSummarizationService summarizationService) =>
         {
+            SummarizeRoomRequest? request = null;
             if (httpRequest.ContentLength is > 0 && httpRequest.HasJsonContentType())
             {
-                await httpRequest.ReadFromJsonAsync<SummarizeRoomRequest>();
+                request = await httpRequest.ReadFromJsonAsync<SummarizeRoomRequest>();
             }
+
+            var resolvedModel = SystemEndpoints.ResolveOllamaTag(request?.ModelId) ?? request?.ModelId;
 
             try
             {
-                await summarizationService.SummarizeAndSaveAsync(roomId);
+                await summarizationService.SummarizeAndSaveAsync(roomId, resolvedModel);
                 return Results.Ok(new { message = "Summarization completed successfully." });
             }
             catch (KeyNotFoundException ex)

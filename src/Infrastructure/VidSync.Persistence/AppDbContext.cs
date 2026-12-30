@@ -23,6 +23,7 @@ public class AppDbContext : IdentityDbContext<User, IdentityRole<Guid>, Guid>
     public DbSet<TranscriptSegment> TranscriptSegments { get; set; } = null!;
     public DbSet<RoomSession> RoomSessions { get; set; } = null!;
     public DbSet<ParticipantActivity> ParticipantActivities { get; set; } = null!;
+    public DbSet<SystemSetting> SystemSettings { get; set; } = null!;
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -127,6 +128,15 @@ public class AppDbContext : IdentityDbContext<User, IdentityRole<Guid>, Guid>
                   .OnDelete(DeleteBehavior.Cascade);
 
             entity.HasIndex(e => new { e.RoomId, e.SpokenAt });
+        });
+
+        modelBuilder.Entity<SystemSetting>(entity =>
+        {
+            entity.ToTable("SystemSettings");
+            entity.HasKey(e => e.Key);
+            entity.Property(e => e.Key).IsRequired().HasMaxLength(100);
+            entity.Property(e => e.Value).IsRequired().HasMaxLength(500);
+            entity.Property(e => e.UpdatedAt).IsRequired().HasColumnType("timestamp with time zone").HasDefaultValueSql("NOW()");
         });
     }
 }

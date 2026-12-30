@@ -21,4 +21,7 @@ public class MetadataRequestDto
 
     [JsonPropertyName("processing_status")]
     public string ProcessingStatus { get; set; } = "pending";
+
+    [JsonPropertyName("model")]
+    public string? Model { get; set; }
 }

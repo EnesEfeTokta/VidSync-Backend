@@ -1,7 +1,8 @@
+using System.Collections.Concurrent;
+using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.SignalR;
-using System.Security.Claims;
 using VidSync.Domain.Entities;
 using VidSync.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -14,6 +15,7 @@ namespace VidSync.Signaling.Hubs
     public class CommunicationHub : Hub
     {
         private const int MaxMessageLength = 4000;
+        private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> RoomSessionLocks = new();
 
         private readonly UserManager<User> _userManager;
         private readonly AppDbContext _context;
@@ -84,9 +86,16 @@ namespace VidSync.Signaling.Hubs
             }
 
             string ipAddress = GetIpAddress();
-            var db = _redis.GetDatabase();
-            var redisKey = $"active_users:{roomIdStr}";
-            await db.SetAddAsync(redisKey, userId);
+            try
+            {
+                var db = _redis.GetDatabase();
+                var redisKey = $"active_users:{roomIdStr}";
+                await db.SetAddAsync(redisKey, userId);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Redis unavailable while adding user {UserId} to room {RoomId}", userId, roomIdStr);
+            }
 
             var roomSession = await GetOrCreateActiveRoomSession(roomId);
 
@@ -144,9 +153,9 @@ namespace VidSync.Signaling.Hubs
         public async Task sendOffer(string targetUserId, string serializedOffer)
         {
             var callerId = Context.UserIdentifier;
-            if (string.IsNullOrEmpty(callerId))
+            if (string.IsNullOrEmpty(callerId) || string.IsNullOrWhiteSpace(targetUserId) || string.IsNullOrWhiteSpace(serializedOffer))
             {
-                throw new HubException("Caller is not authenticated.");
+                return;
             }
 
             var targetConnectionId = await _connectionManager.GetConnectionIdAsync(targetUserId);
@@ -159,9 +168,9 @@ namespace VidSync.Signaling.Hubs
         public async Task sendAnswer(string targetUserId, string serializedAnswer)
         {
             var callerId = Context.UserIdentifier;
-            if (string.IsNullOrEmpty(callerId))
+            if (string.IsNullOrEmpty(callerId) || string.IsNullOrWhiteSpace(targetUserId) || string.IsNullOrWhiteSpace(serializedAnswer))
             {
-                throw new HubException("Caller is not authenticated.");
+                return;
             }
 
             var targetConnectionId = await _connectionManager.GetConnectionIdAsync(targetUserId);
@@ -174,9 +183,9 @@ namespace VidSync.Signaling.Hubs
         public async Task sendIceCandidate(string targetUserId, string candidate)
         {
             var callerId = Context.UserIdentifier;
-            if (string.IsNullOrEmpty(callerId))
+            if (string.IsNullOrEmpty(callerId) || string.IsNullOrWhiteSpace(targetUserId) || string.IsNullOrWhiteSpace(candidate))
             {
-                throw new HubException("Caller is not authenticated.");
+                return;
             }
 
             var targetConnectionId = await _connectionManager.GetConnectionIdAsync(targetUserId);
@@ -282,46 +291,71 @@ namespace VidSync.Signaling.Hubs
                 var userStillInRoom = await _connectionManager.IsUserInRoomAsync(roomId, userId);
                 if (!userStillInRoom)
                 {
-                    var db = _redis.GetDatabase();
-                    var redisKey = $"active_users:{roomIdStr}";
-                    await db.SetRemoveAsync(redisKey, userId);
+                    try
+                    {
+                        var db = _redis.GetDatabase();
+                        var redisKey = $"active_users:{roomIdStr}";
+                        await db.SetRemoveAsync(redisKey, userId);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Redis unavailable while removing user {UserId} from room {RoomId}", userId, roomIdStr);
+                    }
 
                     await Clients.OthersInGroup(roomIdStr).SendAsync("userLeft", userId);
                     _logger.LogInformation("User {UserId} left room {RoomId}", userId, roomIdStr);
                 }
 
-                var isRoomEmpty = await _connectionManager.IsRoomEmptyAsync(roomId);
-                if (isRoomEmpty)
+                var roomLock = RoomSessionLocks.GetOrAdd(roomId, _ => new SemaphoreSlim(1, 1));
+                await roomLock.WaitAsync();
+                try
                 {
-                    var activeSession = await _context.RoomSessions
-                        .FirstOrDefaultAsync(rs => rs.RoomId == roomId && rs.EndTime == null);
-                    if (activeSession != null)
+                    var isRoomEmpty = await _connectionManager.IsRoomEmptyAsync(roomId);
+                    if (isRoomEmpty)
                     {
-                        activeSession.EndTime = DateTime.UtcNow;
-                        await _context.SaveChangesAsync();
+                        var activeSession = await _context.RoomSessions
+                            .FirstOrDefaultAsync(rs => rs.RoomId == roomId && rs.EndTime == null);
+                        if (activeSession != null)
+                        {
+                            activeSession.EndTime = DateTime.UtcNow;
+                            await _context.SaveChangesAsync();
+                        }
                     }
+                }
+                finally
+                {
+                    roomLock.Release();
                 }
             }
         }
 
         private async Task<RoomSession> GetOrCreateActiveRoomSession(Guid roomId)
         {
-            var roomSession = await _context.RoomSessions
-                .FirstOrDefaultAsync(rs => rs.RoomId == roomId && rs.EndTime == null);
-
-            if (roomSession == null)
+            var roomLock = RoomSessionLocks.GetOrAdd(roomId, _ => new SemaphoreSlim(1, 1));
+            await roomLock.WaitAsync();
+            try
             {
-                roomSession = new RoomSession
-                {
-                    Id = Guid.NewGuid(),
-                    RoomId = roomId,
-                    StartTime = DateTime.UtcNow
-                };
-                _context.RoomSessions.Add(roomSession);
-                await _context.SaveChangesAsync();
-            }
+                var roomSession = await _context.RoomSessions
+                    .FirstOrDefaultAsync(rs => rs.RoomId == roomId && rs.EndTime == null);
 
-            return roomSession;
+                if (roomSession == null)
+                {
+                    roomSession = new RoomSession
+                    {
+                        Id = Guid.NewGuid(),
+                        RoomId = roomId,
+                        StartTime = DateTime.UtcNow
+                    };
+                    _context.RoomSessions.Add(roomSession);
+                    await _context.SaveChangesAsync();
+                }
+
+                return roomSession;
+            }
+            finally
+            {
+                roomLock.Release();
+            }
         }
 
         private string GetIpAddress()

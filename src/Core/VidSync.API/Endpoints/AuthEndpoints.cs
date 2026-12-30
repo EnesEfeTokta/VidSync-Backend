@@ -55,7 +55,8 @@ public static class AuthEndpoints
                     user.MiddleName,
                     user.LastName,
                     user.Email,
-                    user.UserName
+                    user.UserName,
+                    ProfilePicture = user.ProfilePictureUrl ?? string.Empty
                 }
             });
         });
@@ -117,7 +118,8 @@ public static class AuthEndpoints
                     user.MiddleName,
                     user.LastName,
                     user.Email,
-                    user.UserName
+                    user.UserName,
+                    ProfilePicture = user.ProfilePictureUrl ?? string.Empty
                 }
             });
         });
@@ -151,6 +153,7 @@ public static class AuthEndpoints
                 user.FirstName,
                 user.MiddleName,
                 user.LastName,
+                ProfilePicture = user.ProfilePictureUrl ?? string.Empty,
                 user.CreatedAt
             });
         }).RequireAuthorization();

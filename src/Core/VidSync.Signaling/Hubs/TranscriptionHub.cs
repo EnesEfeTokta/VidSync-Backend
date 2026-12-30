@@ -199,18 +199,31 @@ public class TranscriptionHub : Hub
 
     private async Task SaveTranscriptSegmentAsync(Guid roomId, Guid speakerId, string text, string language)
     {
-        var segment = new TranscriptSegment
+        var normalizedLang = string.IsNullOrWhiteSpace(language) ? "tr-TR" : language.Trim();
+        if (normalizedLang.Length > 16)
         {
-            Id = Guid.NewGuid(),
-            RoomId = roomId,
-            SpeakerId = speakerId,
-            Text = text,
-            Language = string.IsNullOrWhiteSpace(language) ? "tr-TR" : language.Trim(),
-            SpokenAt = DateTime.UtcNow
-        };
+            normalizedLang = normalizedLang[..16];
+        }
 
-        _context.TranscriptSegments.Add(segment);
-        await _context.SaveChangesAsync();
+        try
+        {
+            var segment = new TranscriptSegment
+            {
+                Id = Guid.NewGuid(),
+                RoomId = roomId,
+                SpeakerId = speakerId,
+                Text = text,
+                Language = normalizedLang,
+                SpokenAt = DateTime.UtcNow
+            };
+
+            _context.TranscriptSegments.Add(segment);
+            await _context.SaveChangesAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to persist transcript segment for room {RoomId}", roomId);
+        }
     }
 
     private async Task<object> BuildSpeakerInfoAsync(Guid speakerId)

@@ -36,7 +36,7 @@ public class AiServiceClient : IAiServiceClient
         if (!response.IsSuccessStatusCode)
         {
             var errorContent = await response.Content.ReadAsStringAsync(cancellationToken);
-            throw new HttpRequestException($"AI chatbot failed with status code {response.StatusCode}. Response: {errorContent}");
+            throw new HttpRequestException($"AI chatbot service failed with status code {response.StatusCode}. Response: {errorContent}");
         }
 
         var result = await response.Content.ReadFromJsonAsync<ChatbotApiResponse>(cancellationToken: cancellationToken);

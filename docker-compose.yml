@@ -15,6 +15,10 @@ services:
       - JWT__Issuer=${JWT__Issuer}
       - JWT__Audience=${JWT__Audience}
       - AiService__BaseUrl=${AI_SERVICE_BASE_URL:-http://host.docker.internal:8000}
+      - Ollama__BaseUrl=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      - Turn__Url=${TURN_URL:-}
+      - Turn__Username=${TURN_USERNAME:-}
+      - Turn__Credential=${TURN_CREDENTIAL:-}
     volumes:
       - ./src/Core/VidSync.API/localhost+3.p12:/app/localhost+3.p12:ro
     depends_on:
@@ -43,6 +47,25 @@ services:
     container_name: vidsync_redis
     ports:
       - "6379:6379"
+    restart: unless-stopped
+
+  coturn:
+    image: coturn/coturn:latest
+    container_name: vidsync_coturn
+    profiles: ["turn"]
+    ports:
+      - "3478:3478/tcp"
+      - "3478:3478/udp"
+      - "5349:5349/tcp"
+      - "5349:5349/udp"
+    command:
+      - -n
+      - --log-file=stdout
+      - --lt-cred-mech
+      - --realm=${TURN_REALM:-vidsync.local}
+      - --user=${TURN_USERNAME:-vidsync}:${TURN_CREDENTIAL:-vidsync_turn_pass}
+      - --min-port=49152
+      - --max-port=49200
     restart: unless-stopped
 
 volumes:

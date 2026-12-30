@@ -11,7 +11,9 @@ using System.Security.Claims;
 using VidSync.Domain.Interfaces;
 using VidSync.Persistence.Configurations;
 using VidSync.Persistence.Services;
+using VidSync.Persistence.Services.AiService;
 using VidSync.Persistence.Services.AiService.Clients;
+using VidSync.Persistence.Services.System;
 
 namespace VidSync.Persistence;
 
@@ -23,9 +25,17 @@ public static class ServiceCollectionExtensions
         var connectionString = configuration.GetConnectionString("DefaultConnection");
         services.AddDbContext<AppDbContext>(options => options.UseNpgsql(connectionString));
 
-        // Redis
-        services.AddSingleton<IConnectionMultiplexer>(sp =>
-            ConnectionMultiplexer.Connect(configuration.GetConnectionString("Redis") ?? throw new InvalidOperationException("Redis connection string is not configured.")));
+        // Redis (resilient connection with retry)
+        var redisConnStr = configuration.GetConnectionString("Redis")
+            ?? throw new InvalidOperationException("Redis connection string is not configured.");
+        services.AddSingleton<IConnectionMultiplexer>(_ =>
+        {
+            var options = ConfigurationOptions.Parse(redisConnStr);
+            options.AbortOnConnectFail = false;
+            options.ConnectRetry = 5;
+            options.ReconnectRetryPolicy = new ExponentialRetry(1000, 10000);
+            return ConnectionMultiplexer.Connect(options);
+        });
 
         // Ayar (Settings) sınıflarını yapılandırma
         services.Configure<CryptoSettings>(configuration.GetSection("CryptoSettings") ?? throw new InvalidOperationException("CryptoSettings section is missing in configuration."));
@@ -35,16 +45,36 @@ public static class ServiceCollectionExtensions
         services.AddScoped<ICryptoService, AesCryptoService>();
         services.AddScoped<IEmailService, SmtpEmailService>();
         services.AddScoped<IConversationSummarizationService, ConversationSummarizationService>();
+        services.AddSingleton<IServerStatsService, ServerStatsService>();
 
         // AI Service için HttpClient Factory
-        var aiBaseUrl = new Uri(configuration["AiService:BaseUrl"] ?? throw new InvalidOperationException("AiService:BaseUrl is not configured."));
+        var rawAiUrl = configuration["AiService:BaseUrl"];
+        if (string.IsNullOrWhiteSpace(rawAiUrl) || !Uri.TryCreate(rawAiUrl, UriKind.Absolute, out var aiBaseUrl))
+        {
+            throw new InvalidOperationException("AiService:BaseUrl is missing or not a valid absolute URI.");
+        }
+
         services.AddHttpClient<IAiServiceClient, AiServiceClient>(client =>
         {
             client.BaseAddress = aiBaseUrl;
+            client.Timeout = TimeSpan.FromSeconds(120);
         });
         services.AddHttpClient<ISpeechToTextService, AiSpeechToTextClient>(client =>
         {
             client.BaseAddress = aiBaseUrl;
+            client.Timeout = TimeSpan.FromSeconds(30);
+        });
+
+        // Ollama Model Yönetimi
+        var rawOllamaUrl = configuration["Ollama:BaseUrl"];
+        var ollamaBaseUrl = !string.IsNullOrWhiteSpace(rawOllamaUrl) && Uri.TryCreate(rawOllamaUrl, UriKind.Absolute, out var parsedOllamaUri)
+            ? parsedOllamaUri
+            : new Uri("http://host.docker.internal:11434");
+
+        services.AddHttpClient<IOllamaService, OllamaService>(client =>
+        {
+            client.BaseAddress = ollamaBaseUrl;
+            client.Timeout = Timeout.InfiniteTimeSpan; // Model indirme stream'i uzun sürebilir
         });
 
         return services;
@@ -98,7 +128,9 @@ public static class ServiceCollectionExtensions
                     var accessToken = context.Request.Query["access_token"];
                     var path = context.HttpContext.Request.Path;
                     if (!string.IsNullOrEmpty(accessToken) &&
-                        (path.StartsWithSegments("/communicationhub") || path.StartsWithSegments("/transcriptionhub")))
+                        (path.StartsWithSegments("/communicationhub") ||
+                         path.StartsWithSegments("/transcriptionhub") ||
+                         path.StartsWithSegments("/systemhub")))
                     {
                         context.Token = accessToken;
                     }

@@ -29,7 +29,7 @@ namespace VidSync.Persistence.Services
             _logger = logger;
         }
 
-        public async Task SummarizeAndSaveAsync(Guid roomId)
+        public async Task SummarizeAndSaveAsync(Guid roomId, string? model = null)
         {
             var room = await _context.Rooms
                 .AsNoTracking()
@@ -78,7 +78,8 @@ namespace VidSync.Persistence.Services
                     Title = room.Name,
                     StartTimeUtc = room.CreatedAt,
                     EndTimeUtc = DateTime.UtcNow,
-                    Language = "tr-TR"
+                    Language = "tr-TR",
+                    Model = string.IsNullOrWhiteSpace(model) ? null : model.Trim()
                 },
                 Participants = participants.Select(p => new ParticipantRequestDto
                 {
