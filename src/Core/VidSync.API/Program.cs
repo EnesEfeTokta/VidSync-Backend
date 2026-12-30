@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
 using StackExchange.Redis;
 using VidSync.Persistence;
+using VidSync.Persistence.Seed;
 using VidSync.Signaling.Hubs;
 using VidSync.API.Endpoints;
 using VidSync.API.Extensions;
@@ -97,6 +98,7 @@ using (var scope = app.Services.CreateScope())
         try
         {
             await db.Database.MigrateAsync();
+            await DevDataSeeder.SeedTestUsersAsync(scope.ServiceProvider, configuration, app.Environment.IsDevelopment());
             break;
         }
         catch (Exception ex) when (attempt < maxRetries)
